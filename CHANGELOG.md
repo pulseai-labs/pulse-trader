@@ -1021,6 +1021,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Security: dependency advisories (cargo-deny, 0.1.19, #572).** Two vulnerable dependencies are
+  upgraded: `cookie` to 0.18.3 (RUSTSEC-2026-0594) and `url` to 2.5.9 (RUSTSEC-2026-0592). The
+  `chrono` unmaintained advisory (RUSTSEC-2026-0543), which has no safe upgrade, is accepted until
+  r8 and tracked in #573. The engine fingerprint moves only because it hashes `Cargo.lock`, so a
+  version certified before this patch needs a new certify run before promotion.
+
 - **Security: `rmcp` 3.4.0 → 3.9.0 for RUSTSEC-2026-0457, -0461 and -0462, and one reasoned ignore for
   RUSTSEC-2026-0459 (cargo-deny, 0.1.11, #518).** `Cargo.toml` moves both exact pins (the
   dependency and the dev-dependency) to `=3.9.0` and keeps the `=` pin and its comment (ADR-0015
