@@ -1772,6 +1772,36 @@ describe("the marks table", () => {
     expect(h.adapter.centerOn).not.toHaveBeenCalled();
   });
 
+  it("reads nothing from a mark or a typed date when the selected run's read failed, and keeps its error (#567)", async () => {
+    vi.mocked(commands.getBacktestRun).mockResolvedValue(failure("no run run-9", "not_found"));
+    vi.mocked(commands.listMarks).mockResolvedValue(ok(markList({ marks: [TRADER_MARK] })));
+    await open("#/chart?run=run-9");
+    await screen.findByText("no run run-9 (not_found)");
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Mark 1, long,/ }));
+    expect(commands.chartData).not.toHaveBeenCalled();
+    goTo("2025-02-01");
+    expect(commands.chartData).not.toHaveBeenCalled();
+
+    // The run's error is the only message: no Go to note beside it.
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual(["no run run-9 (not_found)"]);
+  });
+
+  it("does not move the leg switch's anchor on a click on a drawn mark (#567)", async () => {
+    vi.mocked(commands.chartData).mockResolvedValue(ok(chartDto({ run: runLayer() })));
+    vi.mocked(commands.listMarks).mockResolvedValue(ok(markList({ marks: [TRADER_MARK] })));
+    await open("#/chart?run=run-1");
+    await waitFor(() => expect(h.adapter.setCandles).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Mark 1, long,/ }));
+    expect(h.adapter.centerOn).toHaveBeenCalledWith(String(FIRST));
+
+    // Only the go-to path sets the anchor: the over-cap leg still waits for a trade, and reads nothing.
+    fireEvent.click(screen.getByRole("button", { name: /^15m/ }));
+    await screen.findByText(/Pick a trade to load 15m around it, or go to a date\./);
+    expect(commands.chartData).toHaveBeenCalledTimes(1);
+  });
+
   it("labels the table and the controls Reference — not an order", async () => {
     await open("#/chart");
     const table = await screen.findByRole("table", { name: /Example marks/ });
@@ -2061,6 +2091,37 @@ describe("going to a date after a run switch (#566)", () => {
       "That date is inside the holdout from 2025-07-20 UTC; the chart withholds it.",
     );
     expect(commands.chartData).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops run-1's holdout start at the switch itself, before any new answer (#566)", async () => {
+    const pending = deferred<unknown>();
+    vi.mocked(commands.getBacktestRun)
+      .mockResolvedValueOnce(ok(runDto({ holdoutStartMs: OLD_HOLDOUT })))
+      .mockReturnValue(deferred<unknown>().promise as never);
+    vi.mocked(commands.chartData)
+      .mockResolvedValueOnce(
+        ok(chartDto({ run: runLayer(), holdout: { holdoutStartMs: OLD_HOLDOUT, barsWithheld: 3 } })),
+      )
+      .mockReturnValue(pending.promise as never);
+    await open("#/chart?run=run-1");
+    await waitFor(() => expect(h.adapter.setCandles).toHaveBeenCalledTimes(1));
+
+    // run-2's own read has not answered: ENTRY, past run-1's holdout start, is not refused with it.
+    window.location.hash = "#/chart?run=run-2";
+    fireEvent(window, new HashChangeEvent("hashchange"));
+    await screen.findByText("Loading backtest run run-2…");
+    goTo("2025-04-11");
+    expect(screen.queryByText(/inside the holdout/)).toBeNull();
+    expect(screen.getByText("The chart has not loaded yet; go to a date once it has.")).toBeTruthy();
+    expect(commands.chartData).toHaveBeenCalledTimes(1);
+
+    // Then no run at all, the free chart's read still out: with run-1's answer forgotten, Go to date waits.
+    window.location.hash = "#/chart";
+    fireEvent(window, new HashChangeEvent("hashchange"));
+    await waitFor(() => expect(commands.chartData).toHaveBeenCalledTimes(2));
+    goTo("2025-04-11");
+    expect(screen.getByText("The chart has not loaded yet; go to a date once it has.")).toBeTruthy();
+    expect(commands.chartData).toHaveBeenCalledTimes(2);
   });
 });
 

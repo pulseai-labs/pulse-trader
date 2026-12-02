@@ -111,6 +111,7 @@ export function goToHandler(s: ChartState, view: ChartView) {
     free,
     drawnReadRef,
     putRequest,
+    selected,
   } = s;
   const { dto, drawnTimeframe, timeframe } = view;
   /** Go to an epoch-ms instant: centre on its bar when the drawn window holds it, else read a
@@ -118,12 +119,14 @@ export function goToHandler(s: ChartState, view: ChartView) {
    *  stays the server's guarantee, and the refusal here is only a sentence. */
   const goToInstant = (instant: string) => {
     const answered = lastAnswerRef.current;
-    // The freshest word on the fence: the last chart answer's, else the run read's. After a
-    // failed first read neither exists, and the read is sent: the server cuts at the
+    // The freshest word on the fence: the last chart answer's, else the run read's. After a free
+    // chart's failed first read neither exists, and the read is sent: the server cuts at the
     // holdout whatever the tab knows.
     const holdoutStart = answered !== null ? answered.holdoutStartMs : run?.holdoutStartMs ?? null;
-    if (answered === null && run === null && phase.kind === "loading") {
-      setGoToNote("The chart has not loaded yet; go to a date once it has.");
+    // Nothing to go to yet: a free chart before its first answer, or a selected run whose own read is out or
+    // failed, where a free read would replace its state. A failed one keeps its error, with no note (#567).
+    if (run === null && (selected !== null || (answered === null && phase.kind === "loading"))) {
+      setGoToNote(phase.kind === "loading" ? "The chart has not loaded yet; go to a date once it has." : null);
       return;
     }
     // A run's chart is cut at the holdout start, so a date inside it is refused; the free chart
