@@ -184,6 +184,7 @@ export function useRunFragment(s: ChartState): void {
     freeRef,
     setPhase,
     selectedRef,
+    lastAnswerRef,
   } = s;
   // --- what the fragment names (Q1: a run deep link opens the tab with that run) ---
   // Read on mount and on every later hash change. Deliberately NOT consumed the way the
@@ -213,6 +214,9 @@ export function useRunFragment(s: ChartState): void {
     select(fragmentRun);
     setSelectedKey(null);
     setRun(null);
+    // The last chart answer's holdout start was the previous run's: until this run's first answer
+    // lands, Go to date reads the run's own (#566).
+    lastAnswerRef.current = null;
     setLeg("primary");
     setAnchorMs(null);
     setNotice(null);
@@ -244,6 +248,7 @@ export function useRunFragment(s: ChartState): void {
         // timeframe, and on the primary otherwise: the overlays exist on one of them.
         const startLeg: Leg = context.usesHtf && hasTwoLegs(context) ? "htf" : "primary";
         setRun(context);
+        lastAnswerRef.current = null;
         setLeg(startLeg);
         setAnchorMs(null);
         putRequest(requestFor(context, context.pair, timeframeOf(context, startLeg), null));

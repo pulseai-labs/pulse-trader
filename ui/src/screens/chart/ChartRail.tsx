@@ -17,10 +17,12 @@ export function RightRail({
   s,
   view,
   onWithdraw,
+  onGoToInstant,
 }: {
   s: ChartState;
   view: ChartView;
   onWithdraw: (mark: MarkDto) => Promise<void>;
+  onGoToInstant: (instant: string) => void;
 }) {
   const { rail, setRail, railOpen } = s;
   if (!railOpen) return <div className="rrail-closed" />;
@@ -48,7 +50,9 @@ export function RightRail({
       </div>
       <div className="rr-body" role="tabpanel" aria-label={label}>
         {rail === "inspector" && <InspectorPanel s={s} view={view} />}
-        {rail === "layers" && <LayersPanel s={s} view={view} onWithdraw={onWithdraw} />}
+        {rail === "layers" && (
+          <LayersPanel s={s} view={view} onWithdraw={onWithdraw} onGoToInstant={onGoToInstant} />
+        )}
         {rail === "agent" && <AgentPanel />}
       </div>
     </aside>

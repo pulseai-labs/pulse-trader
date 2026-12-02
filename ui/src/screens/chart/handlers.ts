@@ -97,8 +97,8 @@ export function chartHandlers(s: ChartState, view: ChartView) {
   return { selectFree, selectLeg, selectTrade };
 }
 
-/** Go to a typed UTC date (r6.s4.w3). */
-export function goToHandler(s: ChartState, view: ChartView): (text: string) => void {
+/** Go to a typed UTC date (r6.s4.w3), or to an instant the tab already holds: a mark's bar (#567). */
+export function goToHandler(s: ChartState, view: ChartView) {
   const {
     lastAnswerRef,
     run,
@@ -113,18 +113,10 @@ export function goToHandler(s: ChartState, view: ChartView): (text: string) => v
     putRequest,
   } = s;
   const { dto, drawnTimeframe, timeframe } = view;
-  /** Go to a typed UTC date (r6.s4.w3): centre on its bar when the drawn window holds it,
-   *  else read a window around it. Every refusal says why and sends nothing (PDR-0011);
-   *  the holdout cut stays the server's guarantee, and the refusal here is only a sentence.
-   *  Every date parse is `parseUtcInstant`'s: this screen compares epoch text with `BigInt`. */
-  const goTo = (text: string) => {
-    // A typed date moves the trader's eye off the chart: take its crosshair off (#505).
-    adapterRef.current?.clearCrosshair();
-    const instant = parseUtcInstant(text);
-    if (instant === null) {
-      setGoToNote("Type a UTC date as YYYY-MM-DD or YYYY-MM-DD HH:mm.");
-      return;
-    }
+  /** Go to an epoch-ms instant: centre on its bar when the drawn window holds it, else read a
+   *  window around it. Every refusal says why and sends nothing (PDR-0011); the holdout cut
+   *  stays the server's guarantee, and the refusal here is only a sentence. */
+  const goToInstant = (instant: string) => {
     const answered = lastAnswerRef.current;
     // The freshest word on the fence: the last chart answer's, else the run read's. After a
     // failed first read neither exists, and the read is sent: the server cuts at the
@@ -182,5 +174,17 @@ export function goToHandler(s: ChartState, view: ChartView): (text: string) => v
     }
     putRequest(next);
   };
-  return goTo;
+  /** Go to a typed UTC date (r6.s4.w3). Every date parse is `parseUtcInstant`'s: this screen
+   *  compares epoch text with `BigInt`. */
+  const goTo = (text: string) => {
+    // A typed date moves the trader's eye off the chart: take its crosshair off (#505).
+    adapterRef.current?.clearCrosshair();
+    const instant = parseUtcInstant(text);
+    if (instant === null) {
+      setGoToNote("Type a UTC date as YYYY-MM-DD or YYYY-MM-DD HH:mm.");
+      return;
+    }
+    goToInstant(instant);
+  };
+  return { goTo, goToInstant };
 }

@@ -3,7 +3,7 @@
 // `Promise.resolve().then(...)` so that a missing command rejects instead of
 // throwing during render.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { commands } from "../bindings";
 
@@ -15,14 +15,20 @@ const SHELL_POLL_MS = 15_000;
  * the last count, and `null` (nothing read yet) renders no count. */
 export function useStrategyCount(epoch: number): number | null {
   const [count, setCount] = useState<number | null>(null);
+  // `useServerStatus`'s ordering guard (#568): each read takes a number, and its answer applies unless a
+  // newer read's answer has already applied.
+  const issued = useRef(0);
+  const applied = useRef(0);
   useEffect(() => {
     let live = true;
     setCount(null);
     const read = () => {
+      const number = ++issued.current;
       Promise.resolve()
         .then(() => commands.shellInfo())
         .then((result) => {
-          if (live && result.status === "ok") {
+          if (live && number > applied.current && result.status === "ok") {
+            applied.current = number;
             setCount(result.data.strategyCount);
           }
         })

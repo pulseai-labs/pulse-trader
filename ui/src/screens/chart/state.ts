@@ -67,9 +67,10 @@ export function useReadState() {
   const drawnReadRef = useRef<{ key: string; span: boolean } | null>(null);
 
   /** The holdout start the last successful chart answer carried (`null`: no freeze was
-   *  open at that read). Set on every successful answer and never reset: a free choice,
-   *  a leg switch or a run switch leaves it, because it is the freshest word the tab
-   *  has on the fence. `null` as the ref's value means no answer has landed yet. */
+   *  open at that read). Set on every successful answer and reset on a run switch, #566:
+   *  the boundary belongs to the run that was bound when it landed. A free choice and a
+   *  leg switch leave it, because it is the freshest word the tab has on the fence.
+   *  `null` as the ref's value means no answer has landed since the mount or the switch. */
   const lastAnswerRef = useRef<{ holdoutStartMs: string | null } | null>(null);
 
   /** Take whatever is drawn off the canvas, and remember that nothing is. Nothing is

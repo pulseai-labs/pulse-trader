@@ -1715,6 +1715,63 @@ describe("the marks table", () => {
     expect(h.adapter.centerOn).toHaveBeenCalledWith(String(FIRST));
   });
 
+  it("reads the window around a mark whose bar is outside the drawn window (#567)", async () => {
+    const early = chartDto({ candles: [candle(FIRST), candle(FIRST + TF_MS_4H)] });
+    vi.mocked(commands.chartData)
+      .mockResolvedValueOnce(ok(early))
+      .mockResolvedValue(ok(chartDto({ candles: [candle(ENTRY), candle(ENTRY + TF_MS_4H)] })));
+    vi.mocked(commands.listMarks).mockResolvedValue(
+      ok(markList({ marks: [TRADER_MARK, mark({ markId: "m-far", barTime: String(ENTRY) })] })),
+    );
+    await open("#/chart");
+    await waitFor(() => expect(h.adapter.setCandles).toHaveBeenCalledTimes(1));
+
+    // The first mark's bar is drawn: centre on it, and read nothing.
+    fireEvent.click(await screen.findByRole("button", { name: /^Mark 1, long,/ }));
+    expect(h.adapter.centerOn).toHaveBeenCalledWith(String(FIRST));
+    expect(commands.chartData).toHaveBeenCalledTimes(1);
+    h.adapter.centerOn.mockClear();
+
+    // The second mark's bar is not: read the window around it, then centre on it.
+    fireEvent.click(screen.getByRole("button", { name: /^Mark 2, long,/ }));
+
+    await waitFor(() => expect(commands.chartData).toHaveBeenCalledTimes(2));
+    expect(commands.chartData).toHaveBeenLastCalledWith({
+      pair: "BTCUSDT",
+      timeframe: "4h",
+      fromMs: String(ENTRY - HALF_4H),
+      toMs: String(ENTRY + HALF_4H),
+      runId: null,
+    });
+    await waitFor(() => expect(h.adapter.centerOn).toHaveBeenCalledWith(String(ENTRY)));
+  });
+
+  it("refuses a mark inside a run's holdout with the go-to sentence, and reads nothing (#567)", async () => {
+    vi.mocked(commands.chartData).mockResolvedValue(
+      ok(
+        chartDto({
+          run: runLayer(),
+          candles: [candle(FIRST), candle(FIRST + TF_MS_4H)],
+          holdout: { holdoutStartMs: "1736985600000", barsWithheld: 3 },
+        }),
+      ),
+    );
+    vi.mocked(commands.listMarks).mockResolvedValue(
+      ok(markList({ marks: [mark({ barTime: String(ENTRY) })] })),
+    );
+    await open("#/chart?run=run-1");
+    await waitFor(() => expect(h.adapter.setCandles).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Mark 1, long,/ }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "That date is inside the holdout from 2025-01-16 UTC; the chart withholds it.",
+    );
+    expect(commands.chartData).toHaveBeenCalledTimes(1);
+    expect(h.adapter.centerOn).not.toHaveBeenCalled();
+  });
+
   it("labels the table and the controls Reference — not an order", async () => {
     await open("#/chart");
     const table = await screen.findByRole("table", { name: /Example marks/ });
@@ -1948,6 +2005,61 @@ describe("going to a date (r6.s4.w3)", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("No 4h bar at 2025-06-01 00:00 UTC is drawn in this run's window.");
+    expect(commands.chartData).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("going to a date after a run switch (#566)", () => {
+  /** 2025-01-16: run-1's holdout start, as its chart answer carries it. */
+  const OLD_HOLDOUT = "1736985600000";
+  /** run-2's own, later holdout start (2025-07-20). */
+  const NEW_HOLDOUT = String(FIRST + 200 * DAY);
+
+  /** Draw run-1, whose chart answer carries `OLD_HOLDOUT`, then deep-link to run-2, which opens on a 15m leg
+   *  over the bar cap: it waits for a trade, so no chart read of run-2's has answered. */
+  async function switchToRunNeedingATrade() {
+    vi.mocked(commands.getBacktestRun)
+      .mockResolvedValueOnce(ok(runDto({ holdoutStartMs: OLD_HOLDOUT })))
+      .mockResolvedValue(ok(runDto({ runId: "run-2", usesHtf: false, holdoutStartMs: NEW_HOLDOUT })));
+    vi.mocked(commands.chartData).mockResolvedValue(
+      ok(chartDto({ run: runLayer(), holdout: { holdoutStartMs: OLD_HOLDOUT, barsWithheld: 3 } })),
+    );
+    await open("#/chart?run=run-1");
+    await waitFor(() => expect(h.adapter.setCandles).toHaveBeenCalledTimes(1));
+
+    window.location.hash = "#/chart?run=run-2";
+    fireEvent(window, new HashChangeEvent("hashchange"));
+    await screen.findByText(/Pick a trade to load 15m around it, or go to a date\./);
+    expect(commands.chartData).toHaveBeenCalledTimes(1);
+  }
+
+  it("does not refuse a date the new run allows with the old run's holdout (#566)", async () => {
+    await switchToRunNeedingATrade();
+
+    // ENTRY (2025-04-11) lies between the two holdout starts.
+    goTo("2025-04-11");
+
+    expect(screen.queryByText(/inside the holdout/)).toBeNull();
+    await waitFor(() =>
+      expect(commands.chartData).toHaveBeenLastCalledWith({
+        pair: "BTCUSDT",
+        timeframe: "15m",
+        fromMs: String(ENTRY - HALF),
+        toMs: String(ENTRY + HALF),
+        runId: "run-2",
+      }),
+    );
+  });
+
+  it("refuses from the new run's own holdout start until its first chart answer (#566)", async () => {
+    await switchToRunNeedingATrade();
+
+    goTo("2025-08-01");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "That date is inside the holdout from 2025-07-20 UTC; the chart withholds it.",
+    );
     expect(commands.chartData).toHaveBeenCalledTimes(1);
   });
 });
