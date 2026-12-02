@@ -71,10 +71,11 @@ feature-depth = 1
 # yanked crates are denied
 yanked = "deny"
 # VS-1.3.1 work-1.03 (ADR-0011/0012): scope UNMAINTAINED advisories to workspace-level
-# only — mirrors the identical policy in PulseDB's own deny.toml. Rationale: every
-# UNMAINTAINED hit left in this graph (the lowest RUSTSEC class — informational, NOT
-# vulnerabilities, no safe upgrade) is a THIRD-PARTY transitive of the desktop shell,
-# none a direct dependency: `paste 1.0.15` via specta / tauri-specta (RUSTSEC-2024-0436),
+# only — mirrors the identical policy in PulseDB's own deny.toml. Rationale: with one
+# exception (`chrono`, a direct dependency, accepted by the RUSTSEC-2026-0543 ignore below
+# until r8, #573), every UNMAINTAINED hit left in this graph (the lowest RUSTSEC class —
+# informational, NOT vulnerabilities, no safe upgrade) is a THIRD-PARTY transitive of the
+# desktop shell, none a direct dependency: `paste 1.0.15` via specta / tauri-specta (RUSTSEC-2024-0436),
 # the `unic-*` family via tauri-utils -> urlpattern (RUSTSEC-2025-0075, -0080, -0081,
 # -0098, -0100), and `proc-macro-error 1.0.4` via Tauri's Linux GTK stack (glib-macros;
 # RUSTSEC-2024-0370). The policy was adopted for `pulsehive =2.0.2`, whose graph linked
@@ -83,7 +84,8 @@ yanked = "deny"
 # gone. PulseTrader keeps its upstream's supply-chain policy rather than being stricter
 # than it; tightening it is the operator's call. This still FAILS the gate on: any actual
 # vulnerability (RUSTSEC advisory-class), any yanked crate, and any unmaintained crate
-# that is a first-party/workspace dependency.
+# that is a first-party/workspace dependency — with `chrono` the one direct-dependency
+# exception, accepted by the RUSTSEC-2026-0543 ignore below until r8 (#573).
 unmaintained = "workspace"
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.

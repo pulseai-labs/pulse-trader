@@ -720,10 +720,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Opening an old run says why it cannot open (0.1.18, #391).** Opening a run saved before inputs were recorded now says
   so and asks for a re-run, instead of a "freshly saved" read-back error.
 
-- **Dependency advisories (0.1.19, #572).** Two vulnerable dependencies are upgraded: `cookie` to 0.18.3
-  (RUSTSEC-2026-0594) and `url` to 2.5.9 (RUSTSEC-2026-0592). The `chrono` unmaintained advisory
-  (RUSTSEC-2026-0543), which has no safe upgrade, is accepted until r8 and tracked in #573.
-
 - **The open Library follows the server (#324, d37).** The Strategy Library read its overview only on mount
   and on a window focus / visibility return, so an agent-submitted child version never reached an untouched,
   focused Library — the r5 close watched two submissions stay invisible for 5.5 and 10.5 minutes until
@@ -1024,6 +1020,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   [#259](https://github.com/pulseai-labs/pulse-trader/issues/259).
 
 ### Security
+
+- **Security: dependency advisories (cargo-deny, 0.1.19, #572).** Two vulnerable dependencies are
+  upgraded: `cookie` to 0.18.3 (RUSTSEC-2026-0594) and `url` to 2.5.9 (RUSTSEC-2026-0592). The
+  `chrono` unmaintained advisory (RUSTSEC-2026-0543), which has no safe upgrade, is accepted until
+  r8 and tracked in #573. The engine fingerprint moves only because it hashes `Cargo.lock`, so a
+  version certified before this patch needs a new certify run before promotion.
 
 - **Security: `rmcp` 3.4.0 → 3.9.0 for RUSTSEC-2026-0457, -0461 and -0462, and one reasoned ignore for
   RUSTSEC-2026-0459 (cargo-deny, 0.1.11, #518).** `Cargo.toml` moves both exact pins (the
