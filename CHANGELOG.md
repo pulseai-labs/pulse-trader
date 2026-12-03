@@ -720,6 +720,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Opening an old run says why it cannot open (0.1.18, #391).** Opening a run saved before inputs were recorded now says
   so and asks for a re-run, instead of a "freshly saved" read-back error.
 
+- **Go to date forgets the previous run's holdout (0.1.20, #566).** After a switch to another run, the Chart's Go to date
+  checks a typed date against the new run's own holdout start until that run's first chart read answers.
+
+- **A mark outside the drawn window opens on its own bar (0.1.20, #567).** Clicking such a row in the example-marks table
+  now does what Go to date does for that time, instead of centring on the first loaded candle.
+
+- **A late Library count no longer replaces a newer one (0.1.20, #568).** The sidebar drops a count that arrives after a
+  newer read's count has applied.
+
 - **The open Library follows the server (#324, d37).** The Strategy Library read its overview only on mount
   and on a window focus / visibility return, so an agent-submitted child version never reached an untouched,
   focused Library — the r5 close watched two submissions stay invisible for 5.5 and 10.5 minutes until

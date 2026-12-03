@@ -70,7 +70,7 @@ export default function ChartScreen() {
   useChartRead(s);
   useChartDraw(s, view);
   const { selectFree, selectLeg, selectTrade } = chartHandlers(s, view);
-  const goTo = goToHandler(s, view);
+  const { goTo, goToInstant } = goToHandler(s, view);
   // The once-subscribed click handler and a write's continuation read these refs, so every render writes
   // them, as the screen did before the split (lines 786–792, 937–940).
   s.markClickRef.current = {
@@ -89,7 +89,7 @@ export default function ChartScreen() {
           <ChartPane s={s} view={view} onSelectTrade={selectTrade} onSelectLeg={selectLeg} />
           <TradeStrip s={s} view={view} onSelectTrade={selectTrade} />
         </div>
-        <RightRail s={s} view={view} onWithdraw={withdraw} />
+        <RightRail s={s} view={view} onWithdraw={withdraw} onGoToInstant={goToInstant} />
       </div>
     </section>
   );

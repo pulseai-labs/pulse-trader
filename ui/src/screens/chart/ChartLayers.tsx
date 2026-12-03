@@ -21,10 +21,12 @@ export function LayersPanel({
   s,
   view,
   onWithdraw,
+  onGoToInstant,
 }: {
   s: ChartState;
   view: ChartView;
   onWithdraw: (mark: MarkDto) => Promise<void>;
+  onGoToInstant: (instant: string) => void;
 }) {
   const groups = layerGroups(view.dto);
   // A run's chart reads its rule's structure and patterns, so an empty list there is a built read that found none;
@@ -81,7 +83,7 @@ export function LayersPanel({
           <NotBuiltYet what="Drawings" />
         </p>
       </section>
-      <MarksTable s={s} view={view} onWithdraw={onWithdraw} />
+      <MarksTable s={s} view={view} onWithdraw={onWithdraw} onGoToInstant={onGoToInstant} />
       <NotDrawnSection view={view} />
       <LayersKey />
       <div className="lyr-data">
@@ -183,13 +185,24 @@ export function MarksTable({
   s,
   view,
   onWithdraw,
+  onGoToInstant,
 }: {
   s: ChartState;
   view: ChartView;
   onWithdraw: (mark: MarkDto) => Promise<void>;
+  onGoToInstant: (instant: string) => void;
 }) {
   const { marksPhase, adapterRef } = s;
-  const { markPair, drawnTimeframe, marksOnLeg } = view;
+  const { dto, markPair, drawnTimeframe, marksOnLeg } = view;
+  /** A row's click: centre on the mark's bar when the drawn window holds a candle of that time, else
+   *  go to it as Go to date does, which reads the window around it (#567). */
+  const showMark = (barTime: string): void => {
+    if (dto?.candles.some((candle) => candle.t === barTime)) {
+      adapterRef.current?.centerOn(barTime);
+      return;
+    }
+    onGoToInstant(barTime);
+  };
   // The example-trade marks' accessible copy (PDR-0011): every stored field, and a
   // withdraw per row. No mark is reachable only through the canvas.
   return (
@@ -239,7 +252,7 @@ export function MarksTable({
                         type="button"
                         className="cw-row-btn mono"
                         aria-label={`Mark ${index + 1}, ${mark.side}, ${timeUtc(mark.barTime)}`}
-                        onClick={() => adapterRef.current?.centerOn(mark.barTime)}
+                        onClick={() => showMark(mark.barTime)}
                       >
                         {index + 1}
                       </button>
