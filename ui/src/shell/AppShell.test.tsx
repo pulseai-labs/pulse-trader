@@ -198,7 +198,7 @@ describe("the sidebar version label (#310)", () => {
 function v9Status(state: ServerStatusState, role: string | null = null): ServerStatus {
   return {
     state,
-    binary_version: state === "up" ? "0.1.20" : null,
+    binary_version: state === "up" ? "0.1.21" : null,
     engine_fingerprint: state === "up" ? "f0dbdf5748d38d5c" : null,
     reason: null,
     role,
@@ -314,7 +314,7 @@ describe("the shell aligned to canvas v9 (r7.s2.w4)", () => {
     ]);
     expect(Array.from(pop.querySelectorAll("dd")).map((n) => n.textContent)).toEqual([
       "draco-desk:17620",
-      "pulse 0.1.20",
+      "pulse 0.1.21",
       "f0dbdf5",
       "The token label: not built yet",
     ]);

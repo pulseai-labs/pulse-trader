@@ -382,6 +382,7 @@
 .cwt-rail {
   width: 26px;
   height: 26px;
+  flex-shrink: 0;
 }
 .cwt-rail svg {
   width: 14px;
@@ -413,6 +414,16 @@
   font-size: 11.5px;
   color: var(--text-1);
   background: var(--bg-sunken);
+  /* #577: the chip gives way before the rail toggle does. */
+  min-width: 0;
+  max-width: 280px;
+  overflow: hidden;
+}
+.ctx-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ctx-chip.ctx-free {
   color: var(--text-2);
