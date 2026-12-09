@@ -729,6 +729,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A late Library count no longer replaces a newer one (0.1.20, #568).** The sidebar drops a count that arrives after a
   newer read's count has applied.
 
+- **The bound run's chip no longer pushes the rail toggle off the window (0.1.21, #577).** The Chart toolbar's chip
+  shows the run's first 8 characters (the full id stays in its name and title) and shortens before the rail toggle
+  does, so the toggle stays visible at 1440 px wide.
+
 - **The open Library follows the server (#324, d37).** The Strategy Library read its overview only on mount
   and on a window focus / visibility return, so an agent-submitted child version never reached an untouched,
   focused Library — the r5 close watched two submissions stay invisible for 5.5 and 10.5 minutes until

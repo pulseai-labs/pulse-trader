@@ -3209,3 +3209,59 @@ describe("the chart toolbar, rail and trade strip aligned to canvas v9 (r7.s2.w3
     expect(notBuiltTitles(document.querySelector("section.cw") as Element)).toEqual(FREE_TITLES);
   });
 });
+
+describe("the bound run chip and the toolbar width (#577)", () => {
+  /** A run id as the server mints it: 36 characters, so the old chip ran past a 1440 px window. */
+  const FULL_ID = "fb664bf4-98d2-4cce-98cd-250a39610f38";
+
+  const sheetText = (): string => fs.readFileSync(`${nodeRuntime.cwd()}/ui/src/styles/chart-tab.css`, "utf8");
+
+  /** The text between the first `${selector} {` and the next `}` of the Chart tab's sheet. */
+  function ruleBody(sheet: string, selector: string): string {
+    const start = sheet.indexOf(`${selector} {`);
+    expect(start, `chart-tab.css has no ${selector} rule`).toBeGreaterThanOrEqual(0);
+    return sheet.slice(start, sheet.indexOf("}", start));
+  }
+
+  async function openBound() {
+    vi.mocked(commands.getBacktestRun).mockResolvedValue(ok(runDto({ runId: FULL_ID })));
+    vi.mocked(commands.chartData).mockResolvedValue(ok(chartDto({ run: runLayer({ runId: FULL_ID }) })));
+    await open(`#/chart?run=${FULL_ID}`);
+    return screen.findByRole("group", { name: `Backtest run ${FULL_ID} · 4h` });
+  }
+
+  it("shows the first 8 characters of the bound run's id and keeps the full id in its name and title (#577)", async () => {
+    const chip = await openBound();
+    expect(chip.classList.contains("ctx-chip")).toBe(true);
+    expect(chip.classList.contains("ctx-bt")).toBe(true);
+    expect(chip.textContent).toBe("Backtest run fb664bf4 · 4h");
+    expect(chip.textContent).not.toContain(FULL_ID);
+    expect(chip.getAttribute("title")).toBe(`Backtest run ${FULL_ID} · 4h`);
+    expect(chip.getAttribute("aria-label")).toBe(`Backtest run ${FULL_ID} · 4h`);
+  });
+
+  it("keeps the free chart's chip reading Free chart, with its text in the truncating label (#577)", async () => {
+    vi.mocked(commands.chartData).mockResolvedValue(ok(chartDto()));
+    await open("#/chart");
+    const chip = document.querySelector(".ctx-chip") as Element;
+    expect(chip.classList.contains("ctx-free")).toBe(true);
+    expect(chip.textContent).toBe("Free chart");
+    expect((chip.querySelector(".ctx-label") as Element).textContent).toBe("Free chart");
+    expect(chip.getAttribute("title")).toBeNull();
+    expect(screen.queryByRole("group", { name: /Backtest run/ })).toBeNull();
+  });
+
+  it("makes the chip truncate and the rail toggle keep its size, so the toolbar cannot overflow (#577)", () => {
+    const sheet = sheetText();
+    const chip = ruleBody(sheet, ".ctx-chip");
+    expect(chip).toContain("min-width: 0");
+    expect(chip).toMatch(/max-width: \d+px/);
+    expect(chip).toContain("overflow: hidden");
+    const label = ruleBody(sheet, ".ctx-label");
+    expect(label).toContain("min-width: 0");
+    expect(label).toContain("overflow: hidden");
+    expect(label).toContain("text-overflow: ellipsis");
+    expect(label).toContain("white-space: nowrap");
+    expect(ruleBody(sheet, ".cwt-rail")).toContain("flex-shrink: 0");
+  });
+});

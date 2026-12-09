@@ -5,6 +5,7 @@
 import { useState } from "react";
 
 import { NotBuiltYet } from "../../components/NotBuiltYet";
+import { shortId } from "../../components/SessionBadge";
 import type { Leg } from "./model";
 import { PAIRS, TIMEFRAMES, hasTwoLegs, timeframeOf } from "./model";
 import type { ChartState } from "./state";
@@ -277,10 +278,22 @@ export function GoToDate({ s, onGoTo }: { s: ChartState; onGoTo: (text: string) 
 export function ContextChip({ s, view }: { s: ChartState; view: ChartView }) {
   const { run } = s;
   const { drawnTimeframe, timeframe } = view;
+  if (run === null) {
+    return (
+      <span className="ctx-chip ctx-free">
+        <span className="ctx-dot" aria-hidden="true" />
+        <span className="ctx-label">Free chart</span>
+      </span>
+    );
+  }
+  // The chip shows the run's short id (#577: the full 36 characters pushed the rail toggle off a 1440 px window);
+  // the accessible name and the title keep the full id.
+  const tf = drawnTimeframe ?? timeframe;
+  const full = `Backtest run ${run.runId} · ${tf}`;
   return (
-    <span className={`ctx-chip ${run === null ? "ctx-free" : "ctx-bt"}`}>
+    <span className="ctx-chip ctx-bt" role="group" aria-label={full} title={full}>
       <span className="ctx-dot" aria-hidden="true" />
-      {run === null ? "Free chart" : `Backtest run ${run.runId} · ${drawnTimeframe ?? timeframe}`}
+      <span className="ctx-label">{`Backtest run ${shortId(run.runId)} · ${tf}`}</span>
     </span>
   );
 }
