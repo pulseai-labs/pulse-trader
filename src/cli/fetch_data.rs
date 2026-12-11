@@ -12,10 +12,10 @@
 //!   ([`MarketDataSource::fetch_historical`]) **then** an immediate REST top-up
 //!   to the clock cutoff ([`MarketDataSource::fetch_incremental`]) so the first
 //!   snapshot is current. Commit the result. Action `bulk`.
-//! - **Subsequent run** (`HEAD` present): read the prior snapshot, top up only
-//!   newly-closed candles. If any closed → commit a new version (action
-//!   `incremental`); if nothing newly closed → **`up-to-date` no-op**, not an
-//!   error.
+//! - **Subsequent run** (`HEAD` present): read the prior snapshot, re-read its
+//!   last candle and top up the newly-closed ones (r7.s3.w4, #532). A changed
+//!   boundary candle or any new candle → commit a new version (action
+//!   `incremental`); nothing changed → **`up-to-date` no-op**, not an error.
 //! - **Backfill run** (`HEAD` present, the resolved start **earlier** than its
 //!   first candle, r4.s1.w2): bulk the missing earlier months over
 //!   `[start, prior first candle's month + 1 ms)`, merge them onto the prior
@@ -32,7 +32,8 @@
 //!   given date's UTC month.
 //! - **Multi-tf (audit C4):** each tf is fetched independently; a failing tf is
 //!   reported in its summary and the process exits non-zero, while successful
-//!   tfs remain.
+//!   tfs remain. With no `--tf` (r7.s3.w4, #509) the run takes every timeframe
+//!   the pair already holds a `HEAD` for, in [`HELD_REFRESH_ORDER`].
 
 use chrono::{Datelike, TimeZone, Utc};
 use serde::Serialize;
@@ -47,7 +48,8 @@ use crate::domain::{
 pub enum Action {
     /// First run: bulk window + immediate top-up to now.
     Bulk,
-    /// Subsequent run: newly-closed candles topped up.
+    /// Subsequent run: newly-closed candles topped up, or the re-read boundary candle
+    /// replaced (r7.s3.w4).
     Incremental,
     /// The requested start was earlier than `HEAD`'s first candle: the missing
     /// earlier months were bulk-fetched, the span topped up to now, and ONE new
@@ -167,6 +169,30 @@ fn previous_month(now_ms: i64) -> (i32, u32) {
     }
 }
 
+/// The timeframes a held refresh walks, in this order (r7.s3.w4, #509).
+pub(crate) const HELD_REFRESH_ORDER: [Timeframe; 3] =
+    [Timeframe::M15, Timeframe::H4, Timeframe::D1];
+
+/// The timeframes `pair` already holds a `HEAD` for, in [`HELD_REFRESH_ORDER`] (r7.s3.w4,
+/// #509), each with the open of its `HEAD`'s first candle: the start a held refresh passes
+/// [`ensure_one_tf`] when no window is named, so it tops up and never backfills. A `HEAD` that
+/// cannot be read is still held: its error stands in its place and the caller reports it as
+/// that timeframe's failure. A timeframe with no `HEAD`, or a `HEAD` with no candle, is left out.
+#[must_use]
+pub(crate) fn held_timeframes<R: CandleSeriesRepository>(
+    repo: &R,
+    pair: &Pair,
+) -> Vec<(Timeframe, Result<i64, DataError>)> {
+    HELD_REFRESH_ORDER
+        .into_iter()
+        .filter_map(|tf| match repo.load_head(pair, tf) {
+            Ok(None) => None,
+            Ok(Some(head)) => head.series.candles.first().map(|c| (tf, Ok(c.open_time))),
+            Err(e) => Some((tf, Err(e))),
+        })
+        .collect()
+}
+
 /// Ensure the snapshot for one `(pair, tf)`, returning a summary (or a failure
 /// entry on error — never panics; the caller aggregates exit status, AC-8).
 ///
@@ -284,7 +310,15 @@ where
     persist(repo, pair, tf, series, Action::Bulk, filled)
 }
 
-/// Subsequent run: read the prior snapshot, top up only newly-closed candles.
+/// Subsequent run: read the prior snapshot, re-read its last candle and top up the
+/// newly-closed ones (r7.s3.w4, #532).
+///
+/// The page starts AT the last stored candle's open, not one past it, so the exchange's copy of
+/// that candle comes back with the new ones and `merge_new` keeps the fresh copy: a copy the
+/// exchange revised after it was stored replaces it, and the commit mints a new `data_version`
+/// (ADR-0009). Funding is fetched from that open too, so an event inside the boundary candle is
+/// stamped on its fresh copy exactly as on the stored one. When the merge changes nothing it is
+/// the `up-to-date` no-op.
 async fn subsequent_run<S, R>(
     source: &S,
     repo: &R,
@@ -296,23 +330,22 @@ where
     S: MarketDataSource + Sync,
     R: CandleSeriesRepository,
 {
-    let since = prior.series.candles.last().map_or(-1, |c| c.open_time);
+    let since = prior.series.candles.last().map_or(-1, |c| c.open_time - 1);
     let new = source.fetch_incremental(pair, tf, since).await?;
-    if new.is_empty() {
-        // Nothing newly closed: still look for interior gaps in HEAD (r4.s1.w4)
-        // — an archive hole does not heal itself, and the run that only fills
-        // one writes the one new snapshot. Otherwise the up-to-date no-op
-        // (NOT an error), HEAD unchanged, and the reported `path` is the
-        // locator HEAD was already resolved through.
-        let (series, filled) =
-            with_interior_gaps_filled(source, pair, tf, prior.series.clone()).await?;
+    let (merged, _gaps) = crate::adapters::binance::merge::merge_new(&prior.series, new)?;
+    let unchanged = merged.candles == prior.series.candles;
+    let (merged, filled) = with_interior_gaps_filled(source, pair, tf, merged).await?;
+    if unchanged {
+        // Nothing newly closed and the boundary candle as stored: still look for interior
+        // gaps in HEAD (r4.s1.w4) — an archive hole does not heal itself, and the run that
+        // only fills one writes the one new snapshot. Otherwise the up-to-date no-op (NOT an
+        // error), HEAD unchanged, and the reported `path` is the locator HEAD was already
+        // resolved through.
         if filled == 0 {
             return summarize(&prior, Action::UpToDate, 0);
         }
-        return persist(repo, pair, tf, series, Action::Backfill, filled);
+        return persist(repo, pair, tf, merged, Action::Backfill, filled);
     }
-    let (merged, _gaps) = crate::adapters::binance::merge::merge_new(&prior.series, new)?;
-    let (merged, filled) = with_interior_gaps_filled(source, pair, tf, merged).await?;
     persist(repo, pair, tf, merged, Action::Incremental, filled)
 }
 

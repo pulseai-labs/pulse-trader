@@ -1099,8 +1099,9 @@ impl FillRest {
     /// candle.
     fn with_two_holes() -> Self {
         let mut m: HashMap<String, Vec<u8>> = HashMap::new();
-        // The incremental top-up: nothing newer than the prior's last candle.
-        m.insert(format!("klines:{}", gap_open(7) + 1), b"[]".to_vec());
+        // The incremental top-up re-reads the prior's last candle (r7.s3.w4): an empty page,
+        // so nothing changes.
+        m.insert(format!("klines:{}", gap_open(7)), b"[]".to_vec());
         // Hole 1: the candles at k = 3 and 4, with a funding event on k = 3.
         m.insert(
             format!("klines:{}", gap_open(3)),
@@ -1258,7 +1259,7 @@ async fn fetch_leaves_an_unfillable_interior_gap_reported() {
     // Hole 1's range answers with an EMPTY page (REST has nothing there); hole
     // 2 is served normally.
     let mut m: HashMap<String, Vec<u8>> = HashMap::new();
-    m.insert(format!("klines:{}", gap_open(7) + 1), b"[]".to_vec());
+    m.insert(format!("klines:{}", gap_open(7)), b"[]".to_vec());
     m.insert(format!("klines:{}", gap_open(3)), b"[]".to_vec());
     m.insert(
         format!("klines:{}", gap_open(6)),

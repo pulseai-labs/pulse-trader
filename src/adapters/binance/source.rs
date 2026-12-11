@@ -19,7 +19,8 @@
 //!   is the orchestration's job, via [`crate::adapters::store::CandleStore`]).
 //!
 //! The held [`Clock`] supplies the closed-candle cutoff (audit C5) so the
-//! still-forming final kline is never persisted.
+//! still-forming final kline is never persisted, and every candle waits the paper
+//! runtime's settle period past its close before it is returned (r7.s3.w4, #532).
 
 use std::future::Future;
 
@@ -28,6 +29,13 @@ use crate::domain::{Candle, CandleSeries, Clock, DataError, DataVersion, Pair, T
 
 use super::incremental::{RestPageSource, fetch_incremental_bounded_with, fetch_incremental_with};
 use super::{BulkMonthSource, MonthSource, PageSource, ingest_window_with_lag};
+use crate::application::paper_runtime::SettlePolicy;
+
+/// How long past its close a candle must be before the snapshot top-up stores it (r7.s3.w4,
+/// #532): the paper runtime's settle period, the one number both paths obey. The exchange can
+/// still revise a kline for some seconds after its close, and a pinned snapshot never
+/// re-reads a bar it has passed; the next top-up re-reads only its last bar.
+const SNAPSHOT_SETTLE_MS: i64 = SettlePolicy::DEFAULT.settle_ms;
 
 /// A [`MarketDataSource`] backed by Binance USD-M Futures: bulk monthly archives
 /// (`M`) for history + REST pages (`P`) for the incremental top-up, with a
@@ -140,11 +148,20 @@ where
         // fetched one ms past the snapshot boundary and stamped on NEW candles
         // only — a funding event already applied to the prior boundary candle
         // (open_time <= since_ms) never lands on a new candle (open_time >
-        // since_ms), so there is no double-application (grill rule).
+        // since_ms), so there is no double-application (grill rule). The cutoff
+        // also waits the settle period (#532).
         let pair = pair.clone();
         async move {
-            fetch_incremental_with(&self.pages, &self.clock, &pair, tf, since_ms, since_ms + 1)
-                .await
+            fetch_incremental_with(
+                &self.pages,
+                &self.clock,
+                &pair,
+                tf,
+                since_ms,
+                since_ms + 1,
+                SNAPSHOT_SETTLE_MS,
+            )
+            .await
         }
     }
 
@@ -168,6 +185,7 @@ where
                 since_ms,
                 Some(until_ms),
                 since_ms + 1,
+                SNAPSHOT_SETTLE_MS,
             )
             .await
         }
@@ -299,6 +317,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn incremental_via_the_port_drops_the_forming_kline() {
+        use super::SNAPSHOT_SETTLE_MS;
         // since = 0; one closed candle at M15, one still-forming at 2*M15.
         let mut pages = HashMap::new();
         let klines = format!(
@@ -328,9 +347,13 @@ mod tests {
                 .to_string(),
             b"[]".to_vec(),
         );
-        // now = 2*M15: the forming candle (close_time = 3*M15-1 >= now) is dropped.
-        let source =
-            BinanceDataSource::new(OneMonthBulk, ScriptedPages(pages), FakeClock::at(2 * M15));
+        // now = the closed candle's close (2*M15) plus the settle period: it is kept, and the
+        // forming candle (close_time = 3*M15-1, not yet closed) is dropped (r7.s3.w4).
+        let source = BinanceDataSource::new(
+            OneMonthBulk,
+            ScriptedPages(pages),
+            FakeClock::at(2 * M15 + SNAPSHOT_SETTLE_MS),
+        );
         let new = source
             .fetch_incremental(&btc(), Timeframe::M15, 0)
             .await

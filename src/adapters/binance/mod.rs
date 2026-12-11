@@ -286,6 +286,10 @@ pub struct TopUpBoundary {
 ///
 /// [`DataError`] from the transport (WI-02 mapping), a JSON decode failure, or
 /// structural re-validation of the merged series.
+///
+/// It keeps the plain closed-candle cutoff (no settle period), and so does
+/// `top_up_incremental`, which calls it: `pulse fetch-data` tops up through
+/// `BinanceDataSource`, which waits the paper runtime's settle period (r7.s3.w4).
 pub async fn top_up_with<S, C>(
     source: &S,
     clock: &C,
@@ -303,6 +307,7 @@ where
         prior.timeframe,
         boundary.last_open_ms,
         boundary.last_applied_funding_ms + 1,
+        0,
     )
     .await?;
     merge_new(prior, new_candles)
