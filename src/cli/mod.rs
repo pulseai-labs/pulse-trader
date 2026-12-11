@@ -68,7 +68,8 @@ use certify::{CertifyArgs, run_certify};
 use coach::{CoachArgs, run_coach};
 use compose::{ComposeArgs, run_compose};
 use fetch_data::{
-    TfOutcome, TfSummary, ensure_one_tf, from_window_start_ms, years_window_start_ms,
+    TfOutcome, TfSummary, ensure_one_tf, from_window_start_ms, held_timeframes,
+    years_window_start_ms,
 };
 use import::{ImportArgs, run_import};
 use indicators::{IndicatorsArgs, run_indicators};
@@ -169,23 +170,30 @@ pub enum Command {
     KeychainProbe(KeychainProbeArgs),
 }
 
-/// `pulse fetch-data <PAIR> --tf <M15,H4> (--years <N> | --from <YYYY-MM-DD>) [--json]`.
+/// `pulse fetch-data <PAIR> [--tf <M15,H4,D1> (--years <N> | --from <YYYY-MM-DD>)] [--json]`.
+/// With no `--tf` the run refreshes every timeframe the pair already holds (r7.s3.w4, #509), and
+/// the window is optional.
 #[derive(Debug, clap::Args)]
 pub struct FetchArgs {
     /// The trading pair symbol (e.g. `BTCUSDT`).
     pub pair: String,
-    /// Comma-separated timeframes to fetch (one snapshot per tf), e.g. `M15,H4`.
-    #[arg(long, value_delimiter = ',')]
+    /// Comma-separated timeframes to fetch (one snapshot per tf), e.g. `M15,H4`; exactly one of
+    /// `--years` / `--from` must come with it. Without `--tf`, every timeframe the pair already
+    /// holds a snapshot for is refreshed together, in the order 15m, 4h, 1d (r7.s3.w4, #509); a
+    /// pair that holds none is refused.
+    #[arg(long, value_delimiter = ',', requires = "window")]
     pub tf: Vec<String>,
     /// Years of history to fetch (floored to the start of the month N years back, UTC).
-    /// Mutually exclusive with `--from`; exactly one of the two is required.
-    #[arg(long, conflicts_with = "from", required_unless_present = "from")]
+    /// Mutually exclusive with `--from`. With `--tf` one of the two is required; without it the
+    /// window is optional and applies to every held timeframe.
+    #[arg(long, group = "window")]
     pub years: Option<u32>,
     /// Start date `YYYY-MM-DD` (UTC), floored to the first day of its month —
     /// the bulk archive's granularity. A start earlier than `HEAD`'s first
     /// candle backfills the missing earlier months into one new snapshot.
-    /// Mutually exclusive with `--years`; exactly one of the two is required.
-    #[arg(long, value_name = "YYYY-MM-DD")]
+    /// Mutually exclusive with `--years`. With `--tf` one of the two is required; without it the
+    /// window is optional and applies to every held timeframe.
+    #[arg(long, value_name = "YYYY-MM-DD", group = "window")]
     pub from: Option<String>,
     /// Emit the per-tf summary as JSON instead of human-readable text.
     #[arg(long)]
@@ -337,12 +345,14 @@ async fn open_db(db_override: Option<&std::path::Path>) -> anyhow::Result<Db> {
 /// only the `MarketDataSource`, `Clock` and `CandleSeriesRepository` bounds, never
 /// a concrete adapter). Each tf is fetched **independently**; a failing tf is
 /// reported and the process exits non-zero, while successful tfs remain
-/// (audit C4 / AC-8).
+/// (audit C4 / AC-8). With no `--tf` (r7.s3.w4, #509) it refreshes every timeframe the pair
+/// already holds a `HEAD` for, in the order 15m, 4h, 1d, and refuses a pair that holds none.
 ///
 /// # Errors
 ///
 /// Returns an [`anyhow::Error`] iff at least one tf failed (after all tfs have
-/// been attempted + reported).
+/// been attempted + reported), when `--tf` is given without a window, or when no
+/// `--tf` is given and the pair holds no snapshot.
 pub async fn run_fetch_data<S, C, R>(
     source: &S,
     repo: &R,
@@ -359,29 +369,44 @@ where
     // `../`, `/abs`, or `a/b` would escape/relocate the store root).
     let pair = Pair::parse(args.pair.clone())
         .map_err(|e| anyhow::anyhow!("invalid pair argument: {e}"))?;
-    // Exactly one of `--years` / `--from` (clap enforces it for the binary;
-    // this is the library-caller guard), resolved ONCE into the shared start
-    // epoch-ms the per-tf orchestration takes (r4.s1.w2).
-    let start_ms = match (args.from.as_deref(), args.years) {
-        (Some(raw), None) => from_window_start_ms(raw).map_err(|e| anyhow::anyhow!("{e}"))?,
-        (None, Some(years)) => {
-            validate_years(years)?;
-            years_window_start_ms(clock.now_ms(), years)
-        }
-        (Some(_), Some(_)) => {
-            anyhow::bail!("--years and --from are mutually exclusive; pass exactly one")
-        }
-        (None, None) => anyhow::bail!("exactly one of --years or --from is required"),
-    };
-    let timeframes = parse_timeframes(&args.tf)?;
-
+    let window = resolve_window(args, clock)?;
     let mut summaries: Vec<TfSummary> = Vec::new();
     let mut failures: Vec<(String, String)> = Vec::new();
-
-    for tf in timeframes {
-        match ensure_one_tf(source, repo, clock, &pair, tf, start_ms).await {
-            TfOutcome::Ok(summary) => summaries.push(summary),
-            TfOutcome::Failed { timeframe, error } => failures.push((timeframe, error)),
+    if args.tf.is_empty() {
+        // r7.s3.w4 (#509, PDR-0063 d6): no --tf refreshes every timeframe the pair already
+        // holds, in one command, so its pinned snapshots stay level. A named window applies
+        // to each; without one each tops up from its own HEAD and never backfills.
+        let held = held_timeframes(repo, &pair);
+        if held.is_empty() {
+            anyhow::bail!(
+                "{pair} holds no snapshot yet; name the timeframes to fetch with --tf, e.g. `pulse fetch-data {pair} --tf M15,H4,D1 --years 2`"
+            );
+        }
+        for (tf, head) in held {
+            match head {
+                Ok(first_open_ms) => {
+                    let start_ms = window.unwrap_or(first_open_ms);
+                    record(
+                        ensure_one_tf(source, repo, clock, &pair, tf, start_ms).await,
+                        &mut summaries,
+                        &mut failures,
+                    );
+                }
+                Err(e) => failures.push((tf.binance_interval().to_string(), e.to_string())),
+            }
+        }
+    } else {
+        // Exactly one of --years / --from comes with --tf (clap enforces it for the binary;
+        // this is the library-caller guard).
+        let Some(start_ms) = window else {
+            anyhow::bail!("exactly one of --years or --from is required");
+        };
+        for tf in parse_timeframes(&args.tf)? {
+            record(
+                ensure_one_tf(source, repo, clock, &pair, tf, start_ms).await,
+                &mut summaries,
+                &mut failures,
+            );
         }
     }
 
@@ -399,6 +424,18 @@ where
                 .collect::<Vec<_>>()
                 .join(", ")
         ))
+    }
+}
+
+/// File one timeframe's outcome under its summary or its failure.
+fn record(
+    outcome: TfOutcome,
+    summaries: &mut Vec<TfSummary>,
+    failures: &mut Vec<(String, String)>,
+) {
+    match outcome {
+        TfOutcome::Ok(summary) => summaries.push(summary),
+        TfOutcome::Failed { timeframe, error } => failures.push((timeframe, error)),
     }
 }
 
@@ -422,6 +459,32 @@ fn validate_years(years: u32) -> anyhow::Result<()> {
         anyhow::bail!("--years {years} is out of range (accepted: 0..={MAX_YEARS})");
     }
     Ok(())
+}
+
+/// Resolve `--years` / `--from` into the shared start epoch-ms, ONCE (r4.s1.w2). `None` when
+/// neither is given, which only a held refresh accepts (r7.s3.w4).
+///
+/// # Errors
+///
+/// Returns an [`anyhow::Error`] when both are given, `--from` is not a date, or `--years` is
+/// out of range.
+fn resolve_window<C: crate::domain::Clock>(
+    args: &FetchArgs,
+    clock: &C,
+) -> anyhow::Result<Option<i64>> {
+    match (args.from.as_deref(), args.years) {
+        (Some(raw), None) => Ok(Some(
+            from_window_start_ms(raw).map_err(|e| anyhow::anyhow!("{e}"))?,
+        )),
+        (None, Some(years)) => {
+            validate_years(years)?;
+            Ok(Some(years_window_start_ms(clock.now_ms(), years)))
+        }
+        (Some(_), Some(_)) => {
+            anyhow::bail!("--years and --from are mutually exclusive; pass exactly one")
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 /// Parse the comma-separated `--tf` values into [`Timeframe`]s.
@@ -592,8 +655,8 @@ mod tests {
         assert!(!args.json);
     }
 
-    /// r4.s1.w2: `--from` alone parses; `--years` + `--from` refuses, and
-    /// neither refuses — exactly one of the two is required.
+    /// r4.s1.w2: `--from` alone parses; `--years` + `--from` refuses, and with `--tf` neither
+    /// refuses — exactly one of the two is required.
     #[test]
     fn parses_fetch_data_with_from_and_requires_exactly_one_window() {
         let cli = Cli::try_parse_from([
@@ -630,6 +693,32 @@ mod tests {
         assert!(
             Cli::try_parse_from(["pulse", "fetch-data", "BTCUSDT", "--tf", "M15"]).is_err(),
             "exactly one of --years / --from is required"
+        );
+    }
+
+    /// r7.s3.w4 (#509): `pulse fetch-data <PAIR>` alone parses (a held refresh), a window may
+    /// come without `--tf`, and the two window flags still exclude each other.
+    #[test]
+    fn parses_fetch_data_with_no_tf_and_no_window() {
+        let cli =
+            Cli::try_parse_from(["pulse", "fetch-data", "BTCUSDT"]).expect("parse a held refresh");
+        let super::Command::FetchData(args) = cli.command else {
+            panic!("expected fetch-data command");
+        };
+        assert!(args.tf.is_empty());
+        assert_eq!((args.years, args.from), (None, None));
+        assert!(Cli::try_parse_from(["pulse", "fetch-data", "BTCUSDT", "--years", "2"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "pulse",
+                "fetch-data",
+                "BTCUSDT",
+                "--years",
+                "2",
+                "--from",
+                "2021-01-01"
+            ])
+            .is_err()
         );
     }
 

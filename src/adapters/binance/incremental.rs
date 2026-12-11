@@ -5,9 +5,14 @@
 //! Decisions locked here (spec §3):
 //! - **Endpoints:** klines `GET /fapi/v1/klines?symbol&interval&startTime&limit`
 //!   (forward-paginated); funding `GET /fapi/v1/fundingRate?symbol&startTime&limit`.
-//! - **Closed-candle cutoff (grill / audit C5):** a fetched kline is persisted
-//!   iff `close_time < clock.now_ms()`. Binance always returns the in-progress
-//!   final kline; it is dropped, never written into the immutable snapshot.
+//! - **Closed-candle cutoff (grill / audit C5; settle, r7.s3.w4):** a fetched
+//!   kline is persisted iff `close_time + 1 + settle_ms <= clock.now_ms()`:
+//!   closed, and at least `settle_ms` past its close. Binance always returns the
+//!   in-progress final kline; it is dropped, never written into the immutable
+//!   snapshot. The snapshot source (`BinanceDataSource`) passes the paper
+//!   runtime's settle period (#532); `RestClosedBars` and `top_up_with` pass
+//!   `0`, the plain closed cutoff, because the paper runtime gates settlement
+//!   itself (#306).
 //! - **`close_time` convention (audit C2):** `close_time = open_time + interval − 1 ms`,
 //!   recomputed from `open_time` so it matches WI-02 (bulk) exactly regardless of
 //!   what the REST payload carries. A boundary fixture locks it.
@@ -138,7 +143,9 @@ where
         let pages = &self.pages;
         let clock = &self.clock;
         async move {
-            fetch_incremental_with(pages, clock, &pair, timeframe, since_ms, since_ms + 1).await
+            // Settle 0: the paper runtime gates settlement itself (#306, SettlePolicy); its
+            // source keeps the plain closed-candle cutoff.
+            fetch_incremental_with(pages, clock, &pair, timeframe, since_ms, since_ms + 1, 0).await
         }
     }
 }
@@ -283,6 +290,10 @@ fn decode_funding(body: &[u8]) -> Result<Vec<FundingEvent>, DataError> {
 /// fill downloads the gap rather than the years of candles after it. `None`
 /// keeps the unbounded top-up exactly as it was.
 ///
+/// `settle_ms` holds a closed candle back until that long past its close
+/// (r7.s3.w4, #532): it is kept iff `close_time + 1 + settle_ms <= now_ms`.
+/// `0` is the plain closed-candle cutoff.
+///
 /// # Errors
 ///
 /// [`DataError`] from the transport (mapped by WI-02's client) or a JSON decode
@@ -294,6 +305,7 @@ async fn fetch_new_klines<S, C>(
     tf: Timeframe,
     since_ms: i64,
     until_ms: Option<i64>,
+    settle_ms: i64,
 ) -> Result<Vec<Candle>, DataError>
 where
     S: PageSource + Sync,
@@ -327,9 +339,9 @@ where
                 continue; // at/past the exclusive bound → not this range.
             }
             advanced = true;
-            // Closed-candle cutoff (grill / audit C5): drop the still-forming
-            // kline. close_time is inclusive, so `< now_ms` means fully closed.
-            if candle.close_time < now_ms {
+            // Closed AND settled (grill / audit C5; #532): close_time is inclusive, so the
+            // bar closes at close_time + 1, and it counts only settle_ms after that.
+            if candle.close_time + 1 + settle_ms <= now_ms {
                 out.push(candle);
             }
         }
@@ -413,6 +425,8 @@ where
 /// Returns only the **new** candles (audit C1); merging onto the prior series is
 /// [`super::merge::merge_new`]'s job. `funding_since_ms` is the caller's
 /// last-applied funding timestamp **+ 1** (the caller owns that bookkeeping).
+/// `settle_ms` is [`fetch_new_klines`]'s settle period; `0` keeps the plain
+/// closed-candle cutoff.
 ///
 /// # Errors
 ///
@@ -424,22 +438,36 @@ pub(crate) async fn fetch_incremental_with<S, C>(
     tf: Timeframe,
     since_ms: i64,
     funding_since_ms: i64,
+    settle_ms: i64,
 ) -> Result<Vec<Candle>, DataError>
 where
     S: PageSource + Sync,
     C: Clock + Sync,
 {
-    fetch_incremental_bounded_with(source, clock, pair, tf, since_ms, None, funding_since_ms).await
+    fetch_incremental_bounded_with(
+        source,
+        clock,
+        pair,
+        tf,
+        since_ms,
+        None,
+        funding_since_ms,
+        settle_ms,
+    )
+    .await
 }
 
 /// [`fetch_incremental_with`] bounded to `(since_ms, until_ms)` — the
 /// interior-gap fill's fetch (r4.s1.w4). `until_ms` is exclusive and bounds both
 /// the REST walk (`endTime`) and the collected candles; `None` is the unbounded
-/// top-up, byte-for-byte the original path.
+/// top-up, byte-for-byte the original path. `settle_ms` is
+/// [`fetch_new_klines`]'s settle period; `0` keeps the plain closed-candle
+/// cutoff.
 ///
 /// # Errors
 ///
 /// [`DataError`] from the transport (WI-02 mapping) or a JSON decode failure.
+#[allow(clippy::too_many_arguments)] // the bounded walk's seams plus its two bounds and settle (r7.s3.w4)
 pub(crate) async fn fetch_incremental_bounded_with<S, C>(
     source: &S,
     clock: &C,
@@ -448,12 +476,14 @@ pub(crate) async fn fetch_incremental_bounded_with<S, C>(
     since_ms: i64,
     until_ms: Option<i64>,
     funding_since_ms: i64,
+    settle_ms: i64,
 ) -> Result<Vec<Candle>, DataError>
 where
     S: PageSource + Sync,
     C: Clock + Sync,
 {
-    let mut candles = fetch_new_klines(source, clock, pair, tf, since_ms, until_ms).await?;
+    let mut candles =
+        fetch_new_klines(source, clock, pair, tf, since_ms, until_ms, settle_ms).await?;
     // No newly-closed candles ⇒ a no-op: skip the funding fetch entirely so a
     // transient funding-endpoint error cannot turn an up-to-date run into a
     // failure (cross-confirmed by Codex + CodeRabbit). Nothing to stamp anyway.
@@ -607,11 +637,48 @@ mod tests {
         // 3*M15 - 1 > now) is dropped; the closed one (close_time < now) kept.
         let clock = FakeClock::at(forming_open);
 
-        let new = fetch_new_klines(&source, &clock, &btc(), Timeframe::M15, since, None)
+        let new = fetch_new_klines(&source, &clock, &btc(), Timeframe::M15, since, None, 0)
             .await
             .expect("fetch new klines");
         assert_eq!(new.len(), 1, "only the closed candle is persisted");
         assert_eq!(new[0].open_time, closed_open);
+    }
+
+    /// r7.s3.w4 (#532): a closed bar is held back until `settle_ms` past its close — not one
+    /// millisecond earlier — and kept from that instant on.
+    #[tokio::test]
+    async fn the_settle_period_keeps_a_closed_bar_back_until_it_has_passed() {
+        // Any settle period: the walk takes it as a parameter.
+        const SETTLE_MS: i64 = 45_000;
+        let since = 1_700_000_000_000;
+        let bar = since + M15;
+        let mut pages = HashMap::new();
+        pages.insert(
+            klines_url(&btc(), Timeframe::M15, since + 1),
+            klines_json(&[(bar, "100")]),
+        );
+        pages.insert(
+            klines_url(&btc(), Timeframe::M15, bar + 1),
+            empty_klines_json(),
+        );
+        let source = ScriptedPages::new(pages);
+        // close_time + 1 + settle.
+        let settled_at = bar + M15 + SETTLE_MS;
+
+        for (now, kept) in [(settled_at - 1, 0), (settled_at, 1)] {
+            let new = fetch_new_klines(
+                &source,
+                &FakeClock::at(now),
+                &btc(),
+                Timeframe::M15,
+                since,
+                None,
+                SETTLE_MS,
+            )
+            .await
+            .expect("fetch");
+            assert_eq!(new.len(), kept, "now = {now}");
+        }
     }
 
     // ---- AC-5/AC-3: pagination terminates; only-forming ⇒ zero ------------
@@ -633,7 +700,7 @@ mod tests {
         let source = ScriptedPages::new(pages);
         let clock = FakeClock::at(forming_open); // the lone candle is still forming.
 
-        let new = fetch_new_klines(&source, &clock, &btc(), Timeframe::M15, since, None)
+        let new = fetch_new_klines(&source, &clock, &btc(), Timeframe::M15, since, None, 0)
             .await
             .expect("fetch");
         assert!(new.is_empty(), "only-forming case ⇒ zero persisted candles");
@@ -660,7 +727,7 @@ mod tests {
         let source = ScriptedPages::new(pages);
         let clock = FakeClock::at(100 * M15);
 
-        let new = fetch_new_klines(&source, &clock, &btc(), Timeframe::M15, since, None)
+        let new = fetch_new_klines(&source, &clock, &btc(), Timeframe::M15, since, None, 0)
             .await
             .expect("fetch");
         let times: Vec<i64> = new.iter().map(|c| c.open_time).collect();
@@ -677,7 +744,7 @@ mod tests {
         // No pages scripted → the first GET errors (Io).
         let source = ScriptedPages::new(HashMap::new());
         let clock = FakeClock::at(100 * M15);
-        let err = fetch_new_klines(&source, &clock, &btc(), Timeframe::M15, 0, None)
+        let err = fetch_new_klines(&source, &clock, &btc(), Timeframe::M15, 0, None, 0)
             .await
             .expect_err("unscripted URL errors");
         assert!(matches!(err, DataError::Io(_)));
@@ -714,6 +781,7 @@ mod tests {
             Timeframe::M15,
             since,
             last_funding_ts + 1,
+            0,
         )
         .await
         .expect("incremental");
@@ -796,6 +864,7 @@ mod tests {
             0,
             Some(until),
             1,
+            0,
         )
         .await
         .unwrap();
