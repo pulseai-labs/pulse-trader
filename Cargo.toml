@@ -227,6 +227,10 @@ rayon = "1"
 # r2.s1.w2: the mcp_stdio test drives a real child process through rmcp's client
 # side (`TokioChildProcess`) — same exact pin as the server SDK above.
 rmcp = { version = "=3.9.0", features = ["client", "transport-child-process"] }
+# tests/candle_patterns_talib.rs: TA-Lib's Rust crate (BSD-3-Clause), called as a
+# black box to check the candle patterns live. DEV-ONLY: never in the runtime
+# dep surface.
+ta-lib = "0.8.4"
 
 # Lints: deny(warnings) + clippy all + pedantic (MASTER-SPEC §7.1, audit C4).
 # unwrap/expect denied so library paths cannot panic (audit C5 / AC-7).
